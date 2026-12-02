@@ -10,11 +10,6 @@
 #include <unistd.h>
 
 
-constexpr uint16_t IMM8_MASK = 0xff;
-constexpr uint16_t IMM3_MASK = 7;
-constexpr uint16_t RD_BIT_LOW = 8;
-constexpr uint16_t LOW_RD_MASK = 0x700;
-
 enum OperandType { OP_NONE = 0, OP_IMM, OP_REG, OP_PC, OP_SP, OP_MEM, OP_LABEL, OP_UNRECOGNIZED };
 
 struct Operand {
@@ -45,31 +40,37 @@ struct Instruction {
         uint8_t size;
 };
 
-enum Param_DFA_State { ERR = 0, SQ0, SQ1, SQ2, SQ3, SQ4, SQ5, SQ6, SQ7, SQ8, REG, IMM, LBL };
-
-/*Abstraction Classes*/
-enum Param_DFA_Transitions { TR_EMPTY = 0, TR_R, TR_09, TR_AZ, TR_FLOOR, TR_DOT, TR_HASH };
-
-enum Param_DFA_State param_dfa[][9] = {
-        /*
-         * SQ0: init
-         * SQ1: r
-         * SQ2: r[0-9]
-         * SQ3: r[0-9][0-9]
-         * SQ4: [a-z_][a-z_0-9]*
-         * SQ5: #[a-z0-9] check for conversion error later on*
-         * */
-        [ERR] = {},
-        [SQ0] = {[TR_R] = SQ1, [TR_HASH] = SQ5, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4, [TR_DOT] = SQ4},
-        /* Accept register */
-        [SQ1] = {[TR_R] = SQ4, [TR_09] = SQ2, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4},
-        [SQ2] = {[TR_R] = SQ4, [TR_09] = SQ3, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4, [TR_EMPTY] = REG},
-        [SQ3] = {[TR_R] = SQ4, [TR_09] = SQ4, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4, [TR_EMPTY] = REG},
-        /* Accept label */
-        [SQ4] = {[TR_R] = SQ4, [TR_09] = SQ4, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4, [TR_EMPTY] = LBL},
-        /* Accept immediate */
-        [SQ5] = {[TR_R] = SQ5, [TR_09] = SQ5, [TR_AZ] = SQ5, [TR_EMPTY] = IMM},
+struct Label {
+        char name[32];
+        uint32_t address;
 };
+
+struct Label *labels = nullptr;
+int labels_count = 0;
+int labels_len = 0;
+
+bool ends_with(const char *src, const char *s) {
+        int srclen = strlen(src);
+        int slen = strlen(s);
+        if (slen > srclen) {
+                return false;
+        }
+
+        int idx = srclen - slen;
+        for (int i = 0; i < slen; ++i) {
+                if (src[idx + i] != s[i]) {
+                        return false;
+                }
+        }
+
+        return true;
+}
+
+
+//--------------------------------
+// Instruction Encodings
+//--------------------------------
+
 
 int encode_imm8(struct Instruction *instr, struct Operand operands[3]) {
         instr->encoding = instr->opcode;
@@ -181,12 +182,103 @@ struct Instruction instr_lookup[] = {
         {
                 // svc #imm8
                 .mnemonic = "svc",
-                .opcode = 0xdf,
+                .opcode = 0xdf00,
                 .operand_types = {OP_IMM},
                 .encoder = encode_imm8,
                 .size = 2,
         },
 };
+
+
+int encode(struct Instruction *encoded, struct Operand operands[3]) {
+        if (ends_with(encoded->mnemonic, ".w") || ends_with(encoded->mnemonic, ".W")) {
+                encoded->q = WIDE;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+
+        if (ends_with(encoded->mnemonic, "al")) {
+                encoded->cc = AL;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+        else if (ends_with(encoded->mnemonic, "eq")) {
+                encoded->cc = EQ;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+        else if (ends_with(encoded->mnemonic, "ne")) {
+                encoded->cc = NE;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+        else if (ends_with(encoded->mnemonic, "gt")) {
+                encoded->cc = GT;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+        else if (ends_with(encoded->mnemonic, "ge")) {
+                encoded->cc = GE;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+        else if (ends_with(encoded->mnemonic, "lt")) {
+                encoded->cc = LT;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+        else if (ends_with(encoded->mnemonic, "le")) {
+                encoded->cc = LE;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+
+
+        for (int i = 0; i < sizeof(instr_lookup) / sizeof(struct Instruction); ++i) {
+                struct Instruction *instr = &instr_lookup[i];
+                if (strcmp(encoded->mnemonic, instr->mnemonic) == 0 && operands[0].type == instr->operand_types[0] &&
+                    operands[1].type == instr->operand_types[1] && operands[2].type == instr->operand_types[2]) {
+                        encoded->opcode = instr->opcode;
+                        encoded->encoder = instr->encoder;
+                        instr->encoder(encoded, operands);
+                }
+        }
+
+        // if matching failed and the last letter is S, retry matching with interpreting it as a flag
+
+        // if (ends_with(encoded->mnemonic, "s") || ends_with(encoded->mnemonic, "s")) {
+        // encoded->mnemonic[strlen(encoded->mnemonic) - 1] = 0;
+        // return encode(encoded->mnemonic, operands);
+        // }
+
+        // error?
+        return 0;
+}
+
+
+//--------------------------------
+// Parameter Parsing
+//--------------------------------
+
+
+enum Param_DFA_State { ERR = 0, SQ0, SQ1, SQ2, SQ3, SQ4, SQ5, SQ6, SQ7, SQ8, REG, IMM, LBL };
+
+/*Abstraction Classes*/
+enum Param_DFA_Transitions { TR_EMPTY = 0, TR_R, TR_09, TR_AZ, TR_FLOOR, TR_DOT, TR_HASH };
+
+enum Param_DFA_State param_dfa[][9] = {
+        /*
+         * SQ0: init
+         * SQ1: r
+         * SQ2: r[0-9]
+         * SQ3: r[0-9][0-9]
+         * SQ4: [a-z_][a-z_0-9]*
+         * SQ5: #[a-z0-9] check for conversion error later on*
+         * */
+        [ERR] = {},
+        [SQ0] = {[TR_R] = SQ1, [TR_HASH] = SQ5, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4, [TR_DOT] = SQ4},
+        /* Accept register */
+        [SQ1] = {[TR_R] = SQ4, [TR_09] = SQ2, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4},
+        [SQ2] = {[TR_R] = SQ4, [TR_09] = SQ3, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4, [TR_EMPTY] = REG},
+        [SQ3] = {[TR_R] = SQ4, [TR_09] = SQ4, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4, [TR_EMPTY] = REG},
+        /* Accept label */
+        [SQ4] = {[TR_R] = SQ4, [TR_09] = SQ4, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4, [TR_EMPTY] = LBL},
+        /* Accept immediate */
+        [SQ5] = {[TR_R] = SQ5, [TR_09] = SQ5, [TR_AZ] = SQ5, [TR_EMPTY] = IMM},
+};
+
 
 uint32_t str_to_imm(const char *str) {
         if (!str) {
@@ -277,88 +369,11 @@ struct Operand determine_operand(const char *op) {
         }
 }
 
-struct Label {
-        char name[32];
-        uint32_t address;
-};
 
-struct Label *labels = nullptr;
-int labels_count = 0;
-int labels_len = 0;
+//--------------------------------
+// Line Operations
+//--------------------------------
 
-bool ends_with(const char *src, const char *s) {
-        int srclen = strlen(src);
-        int slen = strlen(s);
-        if (slen > srclen) {
-                return false;
-        }
-
-        int idx = srclen - slen;
-        for (int i = 0; i < slen; ++i) {
-                if (src[idx + i] != s[i]) {
-                        return false;
-                }
-        }
-
-        return true;
-}
-
-int encode(struct Instruction *encoded, struct Operand operands[3]) {
-        if (ends_with(encoded->mnemonic, ".w") || ends_with(encoded->mnemonic, ".W")) {
-                encoded->q = WIDE;
-                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
-        }
-
-        if (ends_with(encoded->mnemonic, "al")) {
-                encoded->cc = AL;
-                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
-        }
-        else if (ends_with(encoded->mnemonic, "eq")) {
-                encoded->cc = EQ;
-                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
-        }
-        else if (ends_with(encoded->mnemonic, "ne")) {
-                encoded->cc = NE;
-                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
-        }
-        else if (ends_with(encoded->mnemonic, "gt")) {
-                encoded->cc = GT;
-                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
-        }
-        else if (ends_with(encoded->mnemonic, "ge")) {
-                encoded->cc = GE;
-                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
-        }
-        else if (ends_with(encoded->mnemonic, "lt")) {
-                encoded->cc = LT;
-                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
-        }
-        else if (ends_with(encoded->mnemonic, "le")) {
-                encoded->cc = LE;
-                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
-        }
-
-
-        for (int i = 0; i < sizeof(instr_lookup) / sizeof(struct Instruction); ++i) {
-                struct Instruction *instr = &instr_lookup[i];
-                if (strcmp(encoded->mnemonic, instr->mnemonic) == 0 && operands[0].type == instr->operand_types[0] &&
-                    operands[1].type == instr->operand_types[1] && operands[2].type == instr->operand_types[2]) {
-                        encoded->opcode = instr->opcode;
-                        encoded->encoder = instr->encoder;
-                        instr->encoder(encoded, operands);
-                }
-        }
-
-        // if matching failed and the last letter is S, retry matching with interpreting it as a flag
-
-        // if (ends_with(encoded->mnemonic, "s") || ends_with(encoded->mnemonic, "s")) {
-        // encoded->mnemonic[strlen(encoded->mnemonic) - 1] = 0;
-        // return encode(encoded->mnemonic, operands);
-        // }
-
-        // error?
-        return 0;
-}
 
 int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned int lineno) {
         static uint32_t address = 0;
@@ -447,7 +462,7 @@ int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned
         struct Instruction encoded = {};
         strcpy(encoded.mnemonic, instr);
         int rc = encode(&encoded, operands);
-        printf("\x1b[91m[A]: %x\n\x1b[0m", encoded.encoding);
+        printf("\x1b[91m[A]: %04x\n\x1b[0m", encoded.encoding);
 
         // printf("\t\x1b[91m[A]: Instr: %s\t", instr);
         // if (i) {
