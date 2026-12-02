@@ -11,6 +11,7 @@
 
 
 constexpr uint16_t IMM8_MASK = 0xff;
+constexpr uint16_t IMM3_MASK = 7;
 constexpr uint16_t RD_BIT_LOW = 8;
 constexpr uint16_t LOW_RD_MASK = 0x700;
 
@@ -32,18 +33,16 @@ enum SizeQualifier { NARROW = 0, WIDE };
 struct Instruction {
         char mnemonic[10];
 
-        uint32_t opcode;
+        uint16_t opcode;
         enum ConditionCode cc;
         enum SizeQualifier q;
         bool s;
 
         enum OperandType operand_types[3];
 
-        bool requires_update;
-        size_t length;
-
         int (*encoder)(struct Instruction *instr, struct Operand operands[3]);
         uint32_t encoding;
+        uint8_t size;
 };
 
 enum Param_DFA_State { ERR = 0, SQ0, SQ1, SQ2, SQ3, SQ4, SQ5, SQ6, SQ7, SQ8, REG, IMM, LBL };
@@ -74,22 +73,36 @@ enum Param_DFA_State param_dfa[][9] = {
 
 int encode_imm8(struct Instruction *instr, struct Operand operands[3]) {
         instr->encoding = instr->opcode;
-        instr->encoding |= (IMM8_MASK & operands[0].num);
+        instr->encoding |= (0xff & operands[0].num);
 
         return 0;
 }
 
-int encode_imm8_to_rdn(struct Instruction *instr, struct Operand operands[3]) {
+int encode16_low_imm8(struct Instruction *instr, struct Operand operands[3]) {
         instr->encoding = instr->opcode;
-        instr->encoding |= (LOW_RD_MASK & (operands[0].reg << RD_BIT_LOW));
-        instr->encoding |= (IMM8_MASK & operands[1].num);
+        instr->encoding |= (0x700 & (operands[0].reg << 8));
+        instr->encoding |= (0xff & operands[1].num);
 
         return 0;
 }
 
-int encode_rn_imm3_to_rd(struct Instruction *instr, struct Operand operands[3]) { return 0; }
+int encode16_low_low_imm3(struct Instruction *instr, struct Operand operands[3]) {
+        instr->encoding = instr->opcode;
+        instr->encoding |= (operands[2].reg & 7) << 6;
+        instr->encoding |= (operands[1].reg & 7) << 3;
+        instr->encoding |= (operands[0].reg & 7);
 
-int encode_rm_rn_to_rt(struct Instruction *instr, struct Operand operands[3]) { return 0; }
+        return 0;
+}
+
+int encode16_low_low_low(struct Instruction *instr, struct Operand operands[3]) {
+        instr->encoding = instr->opcode;
+        instr->encoding |= (operands[2].num & 7) << 6;
+        instr->encoding |= (operands[1].reg & 7) << 3;
+        instr->encoding |= (operands[0].reg & 7);
+
+        return 0;
+}
 
 
 struct Instruction instr_lookup[] = {
@@ -98,49 +111,63 @@ struct Instruction instr_lookup[] = {
                 .mnemonic = "movs",
                 .opcode = 0x2000,
                 .operand_types = {OP_REG, OP_IMM},
-                .encoder = encode_imm8_to_rdn,
+                .encoder = encode16_low_imm8,
+                .size = 2,
         },
         {
                 // add Rd, PC, #imm8 <=> adr Rd, label
                 .mnemonic = "add",
                 .opcode = 0xa000,
                 .operand_types = {OP_REG, OP_PC, OP_IMM},
-                .encoder = encode_imm8_to_rdn,
+                .encoder = encode16_low_imm8,
+                .size = 2,
         },
         {
                 // adds Rd, #imm8
                 .mnemonic = "adds",
                 .opcode = 0x3000,
                 .operand_types = {OP_REG, OP_IMM},
-                .encoder = encode_imm8_to_rdn,
+                .encoder = encode16_low_imm8,
+                .size = 2,
         },
         {
                 // adds Rd, Rn, #imm3
-                .mnemonic = "add",
-                .opcode = 0x1c,
+                .mnemonic = "adds",
+                .opcode = 0x1c00,
                 .operand_types = {OP_REG, OP_REG, OP_IMM},
-                .encoder = encode_rn_imm3_to_rd,
+                .encoder = encode16_low_low_imm3,
         },
         {
                 // subs Rd, #imm8
                 .mnemonic = "subs",
                 .opcode = 0x3800,
                 .operand_types = {OP_REG, OP_IMM},
-                .encoder = encode_imm8_to_rdn,
+                .encoder = encode16_low_imm8,
+                .size = 2,
+        },
+        {
+                // subs Rd, Rn, #imm3
+                .mnemonic = "subs",
+                .opcode = 0x1e00,
+                .operand_types = {OP_REG, OP_REG, OP_IMM},
+                .encoder = encode16_low_low_imm3,
+                .size = 2,
         },
         {
                 // cmp Rd, #imm8
                 .mnemonic = "cmp",
                 .opcode = 0x2800,
                 .operand_types = {OP_REG, OP_IMM},
-                .encoder = encode_imm8_to_rdn,
+                .encoder = encode16_low_imm8,
+                .size = 2,
         },
         {
                 // ldrb Rt, [Rn, Rm]
                 .mnemonic = "ldrb",
                 .opcode = 0x5c00,
                 .operand_types = {OP_REG, OP_REG, OP_REG},
-                .encoder = encode_rm_rn_to_rt,
+                .encoder = encode16_low_low_low,
+                .size = 2,
         },
         {
                 // b<cc> label (pc relative, -256 to 254)
@@ -149,6 +176,7 @@ struct Instruction instr_lookup[] = {
                 .opcode = 0xd000,
                 .operand_types = {OP_IMM},
                 .encoder = encode_imm8,
+                .size = 2,
         },
         {
                 // svc #imm8
@@ -156,6 +184,7 @@ struct Instruction instr_lookup[] = {
                 .opcode = 0xdf,
                 .operand_types = {OP_IMM},
                 .encoder = encode_imm8,
+                .size = 2,
         },
 };
 
