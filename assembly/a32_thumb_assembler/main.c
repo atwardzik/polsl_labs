@@ -1,9 +1,11 @@
 #define _POSIX_C_SOURCE 200809L
+#include <ctype.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 
@@ -13,15 +15,12 @@ constexpr uint16_t LOW_RD_MASK = 0x700;
 
 enum OperandType { OP_IMM, OP_REG, OP_PC, OP_SP, OP_MEM, OP_LABEL };
 
-enum ConditionCode {
-        AL = 0, // always = unconditional
-        EQ,
-        NE,
-        GT,
-        GE,
-        LT,
-        LE
+struct Operand {
+        enum OperandType type;
+        const char *val;
 };
+
+enum ConditionCode { AL = 0, EQ, NE, GT, GE, LT, LE };
 
 enum SizeQualifier { NARROW, WIDE };
 
@@ -41,6 +40,32 @@ struct Instruction {
 
 
         uint32_t (*encoder)(struct Instruction *instr);
+};
+
+enum Param_DFA_State { ERR = 0, SQ0, SQ1, SQ2, SQ3, SQ4, SQ5, SQ6, SQ7, SQ8, REG, IMM, LBL };
+
+/*Abstraction Classes*/
+enum Param_DFA_Transitions { TR_EMPTY = 0, TR_R, TR_09, TR_AZ, TR_FLOOR, TR_DOT, TR_HASH };
+
+enum Param_DFA_State param_dfa[][9] = {
+        /*
+         * SQ0: init
+         * SQ1: r
+         * SQ2: r[0-9]
+         * SQ3: r[0-9][0-9]
+         * SQ4: [a-z_][a-z_0-9]*
+         * SQ5: #[a-z0-9] check for conversion error later on*
+         * */
+        [ERR] = {},
+        [SQ0] = {[TR_R] = SQ1, [TR_HASH] = SQ5, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4, [TR_DOT] = SQ4},
+        /* Accept register */
+        [SQ1] = {[TR_R] = SQ4, [TR_09] = SQ2, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4},
+        [SQ2] = {[TR_R] = SQ4, [TR_09] = SQ3, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4, [TR_EMPTY] = REG},
+        [SQ3] = {[TR_R] = SQ4, [TR_09] = SQ4, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4, [TR_EMPTY] = REG},
+        /* Accept label */
+        [SQ4] = {[TR_R] = SQ4, [TR_09] = SQ4, [TR_AZ] = SQ4, [TR_FLOOR] = SQ4, [TR_EMPTY] = LBL},
+        /* Accept immediate */
+        [SQ5] = {[TR_R] = SQ5, [TR_09] = SQ5, [TR_AZ] = SQ5, [TR_EMPTY] = IMM},
 };
 
 uint32_t encode_imm8(struct Instruction *instr) {
@@ -131,10 +156,13 @@ struct Instruction instr_lookup[] = {
         },
 };
 
-
-int assemble_line(char *line, uint16_t *buffer) {
+int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned int lineno) {
         static int address = 0;
-        static int index = 0;
+        char *comment = strstr(line, "//");
+        if (comment) {
+                *comment = 0;
+        }
+
         const int line_begin = strspn(line, " \t");
         const char *instr = strtok(line + line_begin, " \t");
         if (!instr) {
@@ -146,24 +174,93 @@ int assemble_line(char *line, uint16_t *buffer) {
         }
 
         // determine operands
-        const char *operands[3] = {};
+        struct Operand operands[3] = {};
         int i = 0;
         char *op;
         while ((op = strtok(nullptr, ",")) != nullptr && i < 3) {
-                i += 1;
 
-                op = op + strcspn(op, " \t");
+                op = op + strspn(op, " \t");
                 op[strcspn(op, " \t")] = 0;
 
-                // todo, check if exists?
+                enum Param_DFA_State state = SQ0;
 
-                // either register, number or label
-                if (op[0] == 'r') {
+                for (int j = 0; j <= strlen(op); ++j) {
+                        char c = op[j];
+
+                        if (c == 'r' || c == 'R') {
+                                state = param_dfa[state][TR_R];
+                        }
+                        else if (c == '#') {
+                                state = param_dfa[state][TR_HASH];
+                        }
+                        else if (c >= '0' && c <= '9') {
+                                state = param_dfa[state][TR_09];
+                        }
+                        else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                                state = param_dfa[state][TR_AZ];
+                        }
+                        else if (c == '_') {
+                                state = param_dfa[state][TR_FLOOR];
+                        }
+                        else if (c == '.') {
+                                state = param_dfa[state][TR_DOT];
+                        }
+                        else if (c == 0) {
+                                state = param_dfa[state][TR_EMPTY];
+                        }
                 }
-                else if (op[0] >= '0' && op[0] <= '9') {
+
+                enum OperandType type;
+                switch (state) {
+                        case REG:
+                                type = OP_REG;
+                                break;
+                        case IMM:
+                                type = OP_IMM;
+                                break;
+                        case LBL:
+                                if (strcasecmp(op, "sp") == 0 || strcasecmp(op, "fp") == 0 ||
+                                    strcasecmp(op, "lr") == 0 || strcasecmp(op, "pc") == 0) {
+                                        type = OP_REG;
+                                }
+                                else {
+                                        type = OP_LABEL;
+                                }
+                                break;
+                        default:
+                                dprintf(2, "Unrecognized operand `%s` @ %s:%i", op, file, lineno);
+                                return -1;
                 }
-                else if ((op[0] >= 'a' && op[0] <= 'z') || op[0] == '_' || op[0] == '.') {
+
+                operands[i] = (struct Operand) {.type = type, .val = op};
+
+                i += 1;
+        }
+
+        printf("\t\x1b[91m[A]: Instr: %s\t", instr);
+        if (i) {
+                printf("Oper: {");
+        }
+        for (int j = 0; j < i; ++j) {
+                char *typename;
+                switch (operands[j].type) {
+                        case OP_IMM:
+                                typename = "IMM";
+                                break;
+                        case OP_REG:
+                                typename = "REG";
+                                break;
+                        case OP_LABEL:
+                                typename = "LABEL";
+                                break;
+                        default:
+                                typename = "??";
                 }
+
+                printf("%s: %s, ", typename, operands[j].val);
+        }
+        if (i) {
+                printf("\b\b}\n\x1b[0m");
         }
 
 
@@ -192,7 +289,8 @@ int main(int argc, char *argv[]) {
                 if (c[0] == '\n') {
                         line[i] = 0;
                         printf("Got line %i: %s\n", j, line);
-                        assemble_line(line, code_buffer);
+                        assemble_line(line, code_buffer, argv[1], j);
+                        printf("\n");
 
                         i = 0;
                         j += 1;
