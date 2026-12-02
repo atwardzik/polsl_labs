@@ -4,8 +4,11 @@
         {
             "label": "make",
             "type": "shell",
-            "command": "/usr/bin/make",
-            "args": [],
+            "command": "bear",
+            "args": [
+                "--",
+                "/usr/bin/make"
+            ],
             "options": {
                 "cwd": "${workspaceFolder}"
             },

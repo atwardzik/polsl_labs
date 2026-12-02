@@ -1,0 +1,18 @@
+[
+  {
+    "file": "main.c",
+    "arguments": [
+      "/opt/homebrew/opt/llvm/bin/clang",
+      "-U_FORTIFY_SOURCE",
+      "-D_FORTIFY_SOURCE=0",
+      "-std=c23",
+      "-c",
+      "-g",
+      "main.c",
+      "-o",
+      "main.o"
+    ],
+    "directory": "/Users/arturtwardzik/polsl_labs/assembly/a32_thumb_assembler",
+    "output": "main.o"
+  }
+]

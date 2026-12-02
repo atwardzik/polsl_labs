@@ -1,3 +1,4 @@
+#include <sys/errno.h>
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
 #include <fcntl.h>
@@ -9,37 +10,40 @@
 #include <unistd.h>
 
 
-constexpr uint16_t IMM_MASK = 0xff;
+constexpr uint16_t IMM8_MASK = 0xff;
 constexpr uint16_t RD_BIT_LOW = 8;
 constexpr uint16_t LOW_RD_MASK = 0x700;
 
-enum OperandType { OP_IMM, OP_REG, OP_PC, OP_SP, OP_MEM, OP_LABEL };
+enum OperandType { OP_NONE = 0, OP_IMM, OP_REG, OP_PC, OP_SP, OP_MEM, OP_LABEL, OP_UNRECOGNIZED };
 
 struct Operand {
         enum OperandType type;
-        const char *val;
+        union {
+                uint8_t reg;
+                uint32_t num;
+                const char *val;
+        };
 };
 
 enum ConditionCode { AL = 0, EQ, NE, GT, GE, LT, LE };
 
-enum SizeQualifier { NARROW, WIDE };
+enum SizeQualifier { NARROW = 0, WIDE };
 
 struct Instruction {
-        const char *mnemonic;
+        char mnemonic[10];
 
         uint32_t opcode;
         enum ConditionCode cc;
-        enum SizeQualifier s;
+        enum SizeQualifier q;
+        bool s;
 
-        int operand_count;
         enum OperandType operand_types[3];
-        uint32_t params[3];
 
-        bool single_pass;
+        bool requires_update;
         size_t length;
 
-
-        uint32_t (*encoder)(struct Instruction *instr);
+        int (*encoder)(struct Instruction *instr, struct Operand operands[3]);
+        uint32_t encoding;
 };
 
 enum Param_DFA_State { ERR = 0, SQ0, SQ1, SQ2, SQ3, SQ4, SQ5, SQ6, SQ7, SQ8, REG, IMM, LBL };
@@ -68,25 +72,24 @@ enum Param_DFA_State param_dfa[][9] = {
         [SQ5] = {[TR_R] = SQ5, [TR_09] = SQ5, [TR_AZ] = SQ5, [TR_EMPTY] = IMM},
 };
 
-uint32_t encode_imm8(struct Instruction *instr) {
-        uint32_t instruction = instr->opcode;
-
-        instr->length += 2;
-        if (!instr->single_pass) {
-                return instruction;
-        }
-}
-
-uint32_t encode_imm8_to_rdn(struct Instruction *instr) {
-        uint32_t instruction = instr->opcode;
-
+int encode_imm8(struct Instruction *instr, struct Operand operands[3]) {
+        instr->encoding = instr->opcode;
+        instr->encoding |= (IMM8_MASK & operands[0].num);
 
         return 0;
 }
 
-uint32_t encode_rn_imm3_to_rd(struct Instruction *instr) { return 0; }
+int encode_imm8_to_rdn(struct Instruction *instr, struct Operand operands[3]) {
+        instr->encoding = instr->opcode;
+        instr->encoding |= (LOW_RD_MASK & (operands[0].reg << RD_BIT_LOW));
+        instr->encoding |= (IMM8_MASK & operands[1].num);
 
-uint32_t encode_rm_rn_to_rt(struct Instruction *instr) { return 0; }
+        return 0;
+}
+
+int encode_rn_imm3_to_rd(struct Instruction *instr, struct Operand operands[3]) { return 0; }
+
+int encode_rm_rn_to_rt(struct Instruction *instr, struct Operand operands[3]) { return 0; }
 
 
 struct Instruction instr_lookup[] = {
@@ -95,7 +98,6 @@ struct Instruction instr_lookup[] = {
                 .mnemonic = "movs",
                 .opcode = 0x2000,
                 .operand_types = {OP_REG, OP_IMM},
-                .operand_count = 2,
                 .encoder = encode_imm8_to_rdn,
         },
         {
@@ -103,7 +105,6 @@ struct Instruction instr_lookup[] = {
                 .mnemonic = "add",
                 .opcode = 0xa000,
                 .operand_types = {OP_REG, OP_PC, OP_IMM},
-                .operand_count = 2,
                 .encoder = encode_imm8_to_rdn,
         },
         {
@@ -111,7 +112,6 @@ struct Instruction instr_lookup[] = {
                 .mnemonic = "adds",
                 .opcode = 0x3000,
                 .operand_types = {OP_REG, OP_IMM},
-                .operand_count = 2,
                 .encoder = encode_imm8_to_rdn,
         },
         {
@@ -119,7 +119,6 @@ struct Instruction instr_lookup[] = {
                 .mnemonic = "add",
                 .opcode = 0x1c,
                 .operand_types = {OP_REG, OP_REG, OP_IMM},
-                .operand_count = 3,
                 .encoder = encode_rn_imm3_to_rd,
         },
         {
@@ -127,7 +126,6 @@ struct Instruction instr_lookup[] = {
                 .mnemonic = "subs",
                 .opcode = 0x3800,
                 .operand_types = {OP_REG, OP_IMM},
-                .operand_count = 2,
                 .encoder = encode_imm8_to_rdn,
         },
         {
@@ -135,7 +133,6 @@ struct Instruction instr_lookup[] = {
                 .mnemonic = "cmp",
                 .opcode = 0x2800,
                 .operand_types = {OP_REG, OP_IMM},
-                .operand_count = 2,
                 .encoder = encode_imm8_to_rdn,
         },
         {
@@ -143,7 +140,6 @@ struct Instruction instr_lookup[] = {
                 .mnemonic = "ldrb",
                 .opcode = 0x5c00,
                 .operand_types = {OP_REG, OP_REG, OP_REG},
-                .operand_count = 3,
                 .encoder = encode_rm_rn_to_rt,
         },
         {
@@ -154,114 +150,301 @@ struct Instruction instr_lookup[] = {
                 .operand_types = {OP_IMM},
                 .encoder = encode_imm8,
         },
+        {
+                // svc #imm8
+                .mnemonic = "svc",
+                .opcode = 0xdf,
+                .operand_types = {OP_IMM},
+                .encoder = encode_imm8,
+        },
 };
 
+uint32_t str_to_imm(const char *str) {
+        if (!str) {
+                return 0;
+        }
+
+        if (strlen(str) == 1) {
+                return str[0] - '0';
+        }
+
+        if (str[1] == 'x') {
+                return strtoul(str + 2, nullptr, 16);
+        }
+        // else if (str[1] == 'b') {}
+
+        return strtoul(str, nullptr, 10);
+}
+
+struct Operand determine_operand(const char *op) {
+        enum Param_DFA_State state = SQ0;
+
+        for (int j = 0; j <= strlen(op); ++j) {
+                char c = op[j];
+
+                if (c == 'r' || c == 'R') {
+                        state = param_dfa[state][TR_R];
+                }
+                else if (c == '#') {
+                        state = param_dfa[state][TR_HASH];
+                }
+                else if (c >= '0' && c <= '9') {
+                        state = param_dfa[state][TR_09];
+                }
+                else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                        state = param_dfa[state][TR_AZ];
+                }
+                else if (c == '_') {
+                        state = param_dfa[state][TR_FLOOR];
+                }
+                else if (c == '.') {
+                        state = param_dfa[state][TR_DOT];
+                }
+                else if (c == 0) {
+                        state = param_dfa[state][TR_EMPTY];
+                }
+                else {
+                        return (struct Operand) {OP_UNRECOGNIZED};
+                }
+        }
+
+        struct Operand operand = {};
+        switch (state) {
+                case REG:
+                        operand.type = OP_REG;
+                        operand.reg = strtoul(op + 1, nullptr, 10);
+                        return operand;
+                case IMM:
+                        operand.type = OP_IMM;
+                        operand.num = str_to_imm(op + 1);
+                        return operand;
+                case LBL:
+                        if (strcasecmp(op, "fp") == 0) {
+                                operand.type = OP_REG;
+                                operand.reg = 11;
+                        }
+                        else if (strcasecmp(op, "ip") == 0) {
+                                operand.type = OP_REG;
+                                operand.reg = 12;
+                        }
+                        else if (strcasecmp(op, "sp") == 0) {
+                                operand.type = OP_REG;
+                                operand.reg = 13;
+                        }
+                        else if (strcasecmp(op, "lr") == 0) {
+                                operand.type = OP_REG;
+                                operand.reg = 14;
+                        }
+                        else if (strcasecmp(op, "pc") == 0) {
+                                operand.type = OP_REG;
+                                operand.reg = 15;
+                        }
+                        else {
+                                operand.type = OP_LABEL;
+                        }
+                        return operand;
+                default:
+                        return (struct Operand) {OP_UNRECOGNIZED};
+        }
+}
+
+struct Label {
+        char name[32];
+        uint32_t address;
+};
+
+struct Label *labels = nullptr;
+int labels_count = 0;
+int labels_len = 0;
+
+bool ends_with(const char *src, const char *s) {
+        int srclen = strlen(src);
+        int slen = strlen(s);
+        if (slen > srclen) {
+                return false;
+        }
+
+        int idx = srclen - slen;
+        for (int i = 0; i < slen; ++i) {
+                if (src[idx + i] != s[i]) {
+                        return false;
+                }
+        }
+
+        return true;
+}
+
+int encode(struct Instruction *encoded, struct Operand operands[3]) {
+        if (ends_with(encoded->mnemonic, ".w") || ends_with(encoded->mnemonic, ".W")) {
+                encoded->q = WIDE;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+
+        if (ends_with(encoded->mnemonic, "al")) {
+                encoded->cc = AL;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+        else if (ends_with(encoded->mnemonic, "eq")) {
+                encoded->cc = EQ;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+        else if (ends_with(encoded->mnemonic, "ne")) {
+                encoded->cc = NE;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+        else if (ends_with(encoded->mnemonic, "gt")) {
+                encoded->cc = GT;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+        else if (ends_with(encoded->mnemonic, "ge")) {
+                encoded->cc = GE;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+        else if (ends_with(encoded->mnemonic, "lt")) {
+                encoded->cc = LT;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+        else if (ends_with(encoded->mnemonic, "le")) {
+                encoded->cc = LE;
+                encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
+        }
+
+
+        for (int i = 0; i < sizeof(instr_lookup) / sizeof(struct Instruction); ++i) {
+                struct Instruction *instr = &instr_lookup[i];
+                if (strcmp(encoded->mnemonic, instr->mnemonic) == 0 && operands[0].type == instr->operand_types[0] &&
+                    operands[1].type == instr->operand_types[1] && operands[2].type == instr->operand_types[2]) {
+                        encoded->opcode = instr->opcode;
+                        encoded->encoder = instr->encoder;
+                        instr->encoder(encoded, operands);
+                }
+        }
+
+        // if matching failed and the last letter is S, retry matching with interpreting it as a flag
+
+        // if (ends_with(encoded->mnemonic, "s") || ends_with(encoded->mnemonic, "s")) {
+        // encoded->mnemonic[strlen(encoded->mnemonic) - 1] = 0;
+        // return encode(encoded->mnemonic, operands);
+        // }
+
+        // error?
+        return 0;
+}
+
 int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned int lineno) {
-        static int address = 0;
+        static uint32_t address = 0;
         char *comment = strstr(line, "//");
         if (comment) {
                 *comment = 0;
         }
 
         const int line_begin = strspn(line, " \t");
-        const char *instr = strtok(line + line_begin, " \t");
+        char *instr = strtok(line + line_begin, " \t");
         if (!instr) {
-                return -1;
+                return 0;
         }
 
-        if (instr[0] == '.' || instr[0] == '\n') {
-                return -1;
+        instr[strcspn(instr, " \t")] = 0;
+        if (instr[0] == 0 || instr[0] == '\n') {
+                return 0;
+        }
+        char *op;
+
+        // is it a new label?
+        if (ends_with(instr, ":")) {
+                if (labels_count + 1 > labels_len) {
+                        void *new_labels = realloc(labels, sizeof(struct Label) * (labels_len + 5));
+                        if (!new_labels) {
+                                return -ENOMEM;
+                        }
+                        labels = new_labels;
+                        labels_len += 1;
+                }
+                strcpy(labels[labels_count].name, instr);
+                labels[labels_count].address = address;
+                labels_count += 1;
+
+                instr = strtok(nullptr, " \t");
+                if (!instr) {
+                        return 0;
+                }
+
+                instr[strcspn(instr, " \t")] = 0;
+                if (instr[0] == 0 || instr[0] == '\n') {
+                        return 0;
+                }
+        }
+
+        // is it a directive? .section .global, .align, .ascii, .asciz, .byte, .short, .word, .quad, .octa
+        if (strcmp(instr, ".align") == 0) {
+                op = strtok(nullptr, " \t");
+
+                char *c = op;
+                while (*c++) {
+                        if (!(*c >= '0' && *c <= '9')) {
+                                return -1; // wrong alignment!
+                        }
+                }
+
+                uint32_t alignment = strtoul(op, nullptr, 10);
+                address += address % alignment;
+                return 0;
+        }
+        // else if (strcmp(instr, ".byte")) {
+        // }
+        else if (instr[0] == '.') {
+                return 0;
         }
 
         // determine operands
         struct Operand operands[3] = {};
         int i = 0;
-        char *op;
         while ((op = strtok(nullptr, ",")) != nullptr && i < 3) {
-
                 op = op + strspn(op, " \t");
                 op[strcspn(op, " \t")] = 0;
 
-                enum Param_DFA_State state = SQ0;
-
-                for (int j = 0; j <= strlen(op); ++j) {
-                        char c = op[j];
-
-                        if (c == 'r' || c == 'R') {
-                                state = param_dfa[state][TR_R];
-                        }
-                        else if (c == '#') {
-                                state = param_dfa[state][TR_HASH];
-                        }
-                        else if (c >= '0' && c <= '9') {
-                                state = param_dfa[state][TR_09];
-                        }
-                        else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
-                                state = param_dfa[state][TR_AZ];
-                        }
-                        else if (c == '_') {
-                                state = param_dfa[state][TR_FLOOR];
-                        }
-                        else if (c == '.') {
-                                state = param_dfa[state][TR_DOT];
-                        }
-                        else if (c == 0) {
-                                state = param_dfa[state][TR_EMPTY];
-                        }
+                if (op[0] == '[') {
+                        op += 1;
+                }
+                if (op[strlen(op) - 1] == ']') {
+                        op[strlen(op) - 1] = 0;
                 }
 
-                enum OperandType type;
-                switch (state) {
-                        case REG:
-                                type = OP_REG;
-                                break;
-                        case IMM:
-                                type = OP_IMM;
-                                break;
-                        case LBL:
-                                if (strcasecmp(op, "sp") == 0 || strcasecmp(op, "fp") == 0 ||
-                                    strcasecmp(op, "lr") == 0 || strcasecmp(op, "pc") == 0) {
-                                        type = OP_REG;
-                                }
-                                else {
-                                        type = OP_LABEL;
-                                }
-                                break;
-                        default:
-                                dprintf(2, "Unrecognized operand `%s` @ %s:%i", op, file, lineno);
-                                return -1;
-                }
-
-                operands[i] = (struct Operand) {.type = type, .val = op};
+                operands[i] = determine_operand(op);
 
                 i += 1;
         }
 
-        printf("\t\x1b[91m[A]: Instr: %s\t", instr);
-        if (i) {
-                printf("Oper: {");
-        }
-        for (int j = 0; j < i; ++j) {
-                char *typename;
-                switch (operands[j].type) {
-                        case OP_IMM:
-                                typename = "IMM";
-                                break;
-                        case OP_REG:
-                                typename = "REG";
-                                break;
-                        case OP_LABEL:
-                                typename = "LABEL";
-                                break;
-                        default:
-                                typename = "??";
-                }
+        struct Instruction encoded = {};
+        strcpy(encoded.mnemonic, instr);
+        int rc = encode(&encoded, operands);
+        printf("\x1b[91m[A]: %x\n\x1b[0m", encoded.encoding);
 
-                printf("%s: %s, ", typename, operands[j].val);
-        }
-        if (i) {
-                printf("\b\b}\n\x1b[0m");
-        }
+        // printf("\t\x1b[91m[A]: Instr: %s\t", instr);
+        // if (i) {
+        //         printf("Oper: {");
+        // }
+        // for (int j = 0; j < i; ++j) {
+        //         char *typename;
+        //         switch (operands[j].type) {
+        //                 case OP_IMM:
+        //                         typename = "IMM";
+        //                         break;
+        //                 case OP_REG:
+        //                         typename = "REG";
+        //                         break;
+        //                 case OP_LABEL:
+        //                         typename = "LABEL";
+        //                         break;
+        //                 default:
+        //                         typename = "??";
+        //         }
+
+        //         printf("%s: %s, ", typename, operands[j].val);
+        // }
+        // if (i) {
+        //         printf("\b\b}\n\x1b[0m");
+        // }
 
 
         return 0;
@@ -288,9 +471,11 @@ int main(int argc, char *argv[]) {
         while (read(fd, c, 1) > 0) {
                 if (c[0] == '\n') {
                         line[i] = 0;
-                        printf("Got line %i: %s\n", j, line);
-                        assemble_line(line, code_buffer, argv[1], j);
-                        printf("\n");
+                        if (strlen(line)) {
+                                printf("%s\n", line);
+                                assemble_line(line, code_buffer, argv[1], j);
+                                printf("\n");
+                        }
 
                         i = 0;
                         j += 1;
