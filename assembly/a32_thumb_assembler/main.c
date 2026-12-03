@@ -45,7 +45,7 @@ enum SizeQualifier { NARROW = 0, WIDE };
 struct Instruction {
         char mnemonic[10];
 
-        uint16_t opcode;
+        uint32_t opcode;
         bool conditional;
         enum ConditionCode cc;
         enum SizeQualifier q;
@@ -132,6 +132,29 @@ int encode16_branch_imm11(struct Instruction *instr, struct Operand operands[3])
         return 0;
 }
 
+int encode32_branch_imm10_imm11(struct Instruction *instr, struct Operand operands[3]) {
+        instr->encoding = instr->opcode;
+
+        int32_t pc = (int32_t) (address + 4);
+        int32_t off = ((int32_t) operands[0].addr) - pc;
+
+        int s = off < 0 ? 1 : 0;
+        int i1 = (off >> 23) & 1;
+        int i2 = (off >> 22) & 1;
+        int j1 = (~(i1 ^ s)) & 1;
+        int j2 = (~(i2 ^ s)) & 1;
+        uint16_t imm10 = (off >> 12) & 0x3ff;
+        uint16_t imm11 = (off >> 1) & 0x7ff;
+
+        instr->encoding |= s << 26;
+        instr->encoding |= imm10 << 16;
+        instr->encoding |= j1 << 13;
+        instr->encoding |= j2 << 11;
+        instr->encoding |= imm11;
+
+        return 0;
+}
+
 int encode16_reg_reg(struct Instruction *instr, struct Operand operands[3]) {
         instr->encoding = instr->opcode;
 
@@ -171,6 +194,15 @@ int encode16_low_low_imm3(struct Instruction *instr, struct Operand operands[3])
         return 0;
 }
 
+int encode16_low_low_imm5(struct Instruction *instr, struct Operand operands[3]) {
+        instr->encoding = instr->opcode;
+        instr->encoding |= (operands[2].reg & 0x1f) << 6;
+        instr->encoding |= (operands[1].reg & 7) << 3;
+        instr->encoding |= (operands[0].reg & 7);
+
+        return 0;
+}
+
 int encode16_low_low_low(struct Instruction *instr, struct Operand operands[3]) {
         instr->encoding = instr->opcode;
         instr->encoding |= (operands[2].reg & 7) << 6;
@@ -202,6 +234,9 @@ int encode16_cmp_reg_reg(struct Instruction *instr, struct Operand operands[3]) 
 }
 
 struct Instruction instr_lookup[] = {
+        /* ===========================
+         * MOV
+         * =========================== */
         {
                 // movs Rd, #imm8
                 .mnemonic = "movs",
@@ -218,6 +253,9 @@ struct Instruction instr_lookup[] = {
                 .encoder = encode16_reg_reg,
                 .size = 2,
         },
+        /* ===========================
+         * ADR
+         * =========================== */
         {
                 // adr Rd, label
                 .mnemonic = "adr",
@@ -226,6 +264,9 @@ struct Instruction instr_lookup[] = {
                 .encoder = encode16_low_imm8,
                 .size = 2,
         },
+        /* ===========================
+         * ADDS, SUBS
+         * =========================== */
         {
                 // adds Rd, #imm8
                 .mnemonic = "adds",
@@ -257,6 +298,9 @@ struct Instruction instr_lookup[] = {
                 .encoder = encode16_low_low_imm3,
                 .size = 2,
         },
+        /* ===========================
+         * CMP
+         * =========================== */
         {
                 // cmp Rd, #imm8
                 .mnemonic = "cmp",
@@ -273,6 +317,9 @@ struct Instruction instr_lookup[] = {
                 .encoder = encode16_cmp_reg_reg,
                 .size = 2,
         },
+        /* ===========================
+         * STRB, LDRB
+         * =========================== */
         {
                 // ldrb Rt, [Rn, Rm]
                 .mnemonic = "ldrb",
@@ -281,6 +328,33 @@ struct Instruction instr_lookup[] = {
                 .encoder = encode16_low_low_low,
                 .size = 2,
         },
+        {
+                // strb Rt, [Rn, Rm]
+                .mnemonic = "sdrb",
+                .opcode = 0x5800,
+                .operand_types = {OP_REG, OP_REG, OP_REG},
+                .encoder = encode16_low_low_low,
+                .size = 2,
+        },
+        {
+                // ldrb Rt, [Rn, #imm5]
+                .mnemonic = "ldrb",
+                .opcode = 0x7800,
+                .operand_types = {OP_REG, OP_REG, OP_IMM},
+                .encoder = encode16_low_low_imm5,
+                .size = 2,
+        },
+        {
+                // strb Rt, [Rn, #imm5]
+                .mnemonic = "strb",
+                .opcode = 0x7000,
+                .operand_types = {OP_REG, OP_REG, OP_IMM},
+                .encoder = encode16_low_low_imm5,
+                .size = 2,
+        },
+        /* ===========================
+         * B, Bcc, BL
+         * =========================== */
         {
                 // b<cc> label (pc relative, -256 to 254)
                 // imm32 = SignExtend(imm8:'0', 32);
@@ -300,6 +374,17 @@ struct Instruction instr_lookup[] = {
                 .encoder = encode16_branch_imm11,
                 .size = 2,
         },
+        {
+                // bl label
+                .mnemonic = "bl",
+                .opcode = 0xf000'd000,
+                .operand_types = {OP_LABEL},
+                .encoder = encode32_branch_imm10_imm11,
+                .size = 4,
+        },
+        /* ===========================
+         * MISC
+         * =========================== */
         {
                 // svc #imm8
                 .mnemonic = "svc",

@@ -2,7 +2,6 @@
 .syntax unified
 .thumb
 
-.global _start
 .balign 4
 _start:
 	movs    r2, #0	                // counter
@@ -19,6 +18,9 @@ _start:
 
 // test various instructions:
         //adds    r2, r3, #52
+
+	bl	foo
+	bl	_start
 	mov	ip, r2
 	mov	r2, ip
 	mov	ip, sp
@@ -30,9 +32,16 @@ _start:
 	cmp	r0, sp
 	cmp	sp, r0
 	cmp	ip, fp
-	lsls	r1, r2, #31
-	lsrs	r1, r2, #31
-	asrs	r1, r2, #31
+	ldrb	r0, [r1, r2]
+	ldrb	r1, [r2, #5]
+	// lsls	r1, r2, #31
+	// lsrs	r1, r2, #31
+	// asrs	r1, r2, #31
+
+.balign 4
+foo:
+	cmp	r0, r0
+	bx	lr
 
 .balign 4
 my_str: .asciz "Hello World!" // comment
