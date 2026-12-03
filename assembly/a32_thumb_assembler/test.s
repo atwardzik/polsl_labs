@@ -3,7 +3,7 @@
 .thumb
 
 .global _start
-.align 4
+.balign 4
 _start:
 	movs    r2, #0	                // counter
 	adr     r1, my_str	        // str
@@ -17,8 +17,7 @@ _start:
 	movs	r0, #1		        // stdout
 	svc	#4		        // write
 
-        adds    r2, r3, #52
+        //adds    r2, r3, #52
 
-
-.align 4
+.balign 4
 my_str: .asciz "abc"

@@ -17,11 +17,28 @@ struct Operand {
         union {
                 uint8_t reg;
                 uint32_t num;
-                const char *val;
+                uint32_t addr;
         };
 };
 
-enum ConditionCode { AL = 0, EQ, NE, GT, GE, LT, LE };
+enum ConditionCode {
+        EQ = 0x0,
+        NE = 0x1,
+        CS = 0x2,
+        CC = 0x3,
+        MI = 0x4,
+        PL = 0x5,
+        VS = 0x6,
+        VC = 0x7,
+        HI = 0x8,
+        LS = 0x9,
+        GE = 0xA,
+        LT = 0xB,
+        GT = 0xC,
+        LE = 0xD,
+        AL = 0xE,
+        NV = 0xF
+};
 
 enum SizeQualifier { NARROW = 0, WIDE };
 
@@ -29,6 +46,7 @@ struct Instruction {
         char mnemonic[10];
 
         uint16_t opcode;
+        bool conditional;
         enum ConditionCode cc;
         enum SizeQualifier q;
         bool s;
@@ -45,6 +63,7 @@ struct Label {
         uint32_t address;
 };
 
+uint32_t address = 0;
 struct Label *labels = nullptr;
 int labels_count = 0;
 int labels_len = 0;
@@ -72,9 +91,20 @@ bool ends_with(const char *src, const char *s) {
 //--------------------------------
 
 
-int encode_imm8(struct Instruction *instr, struct Operand operands[3]) {
+int encode16_imm8(struct Instruction *instr, struct Operand operands[3]) {
         instr->encoding = instr->opcode;
         instr->encoding |= (0xff & operands[0].num);
+
+        return 0;
+}
+
+int encode16_cond_imm8(struct Instruction *instr, struct Operand operands[3]) {
+        // todo
+}
+
+int encode16_imm11(struct Instruction *instr, struct Operand operands[3]) {
+        instr->encoding = instr->opcode;
+        instr->encoding |= (0x7ff & operands[0].num);
 
         return 0;
 }
@@ -82,7 +112,16 @@ int encode_imm8(struct Instruction *instr, struct Operand operands[3]) {
 int encode16_low_imm8(struct Instruction *instr, struct Operand operands[3]) {
         instr->encoding = instr->opcode;
         instr->encoding |= (0x700 & (operands[0].reg << 8));
-        instr->encoding |= (0xff & operands[1].num);
+
+        if (operands[1].type == OP_IMM) {
+                instr->encoding |= (0xff & operands[1].num);
+        }
+        else if (operands[1].type == OP_LABEL) {
+                int32_t pc = ((int32_t) (address + 4)) & ~3u;
+                int32_t off = (int32_t) operands[1].addr - pc;
+                int32_t ext = off >> 2;
+                instr->encoding |= (0xff & ext);
+        }
 
         return 0;
 }
@@ -105,7 +144,6 @@ int encode16_low_low_low(struct Instruction *instr, struct Operand operands[3]) 
         return 0;
 }
 
-
 struct Instruction instr_lookup[] = {
         {
                 // movs Rd, #imm8
@@ -116,10 +154,10 @@ struct Instruction instr_lookup[] = {
                 .size = 2,
         },
         {
-                // add Rd, PC, #imm8 <=> adr Rd, label
-                .mnemonic = "add",
+                // adr Rd, label
+                .mnemonic = "adr",
                 .opcode = 0xa000,
-                .operand_types = {OP_REG, OP_PC, OP_IMM},
+                .operand_types = {OP_REG, OP_LABEL},
                 .encoder = encode16_low_imm8,
                 .size = 2,
         },
@@ -175,8 +213,18 @@ struct Instruction instr_lookup[] = {
                 // imm32 = SignExtend(imm8:'0', 32);
                 .mnemonic = "b",
                 .opcode = 0xd000,
-                .operand_types = {OP_IMM},
-                .encoder = encode_imm8,
+                .conditional = true,
+                .operand_types = {OP_LABEL},
+                .encoder = encode16_imm8,
+                .size = 2,
+        },
+        {
+                // b label (pc relative, +/- 2KiB)
+                .mnemonic = "b",
+                .opcode = 0xe000,
+                .conditional = false,
+                .operand_types = {OP_LABEL},
+                .encoder = encode16_imm8,
                 .size = 2,
         },
         {
@@ -184,7 +232,7 @@ struct Instruction instr_lookup[] = {
                 .mnemonic = "svc",
                 .opcode = 0xdf00,
                 .operand_types = {OP_IMM},
-                .encoder = encode_imm8,
+                .encoder = encode16_imm8,
                 .size = 2,
         },
 };
@@ -198,30 +246,37 @@ int encode(struct Instruction *encoded, struct Operand operands[3]) {
 
         if (ends_with(encoded->mnemonic, "al")) {
                 encoded->cc = AL;
+                encoded->conditional = true;
                 encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
         }
         else if (ends_with(encoded->mnemonic, "eq")) {
                 encoded->cc = EQ;
+                encoded->conditional = true;
                 encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
         }
         else if (ends_with(encoded->mnemonic, "ne")) {
                 encoded->cc = NE;
+                encoded->conditional = true;
                 encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
         }
         else if (ends_with(encoded->mnemonic, "gt")) {
                 encoded->cc = GT;
+                encoded->conditional = true;
                 encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
         }
         else if (ends_with(encoded->mnemonic, "ge")) {
                 encoded->cc = GE;
+                encoded->conditional = true;
                 encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
         }
         else if (ends_with(encoded->mnemonic, "lt")) {
                 encoded->cc = LT;
+                encoded->conditional = true;
                 encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
         }
         else if (ends_with(encoded->mnemonic, "le")) {
                 encoded->cc = LE;
+                encoded->conditional = true;
                 encoded->mnemonic[strlen(encoded->mnemonic) - 2] = 0;
         }
 
@@ -231,6 +286,7 @@ int encode(struct Instruction *encoded, struct Operand operands[3]) {
                 if (strcmp(encoded->mnemonic, instr->mnemonic) == 0 && operands[0].type == instr->operand_types[0] &&
                     operands[1].type == instr->operand_types[1] && operands[2].type == instr->operand_types[2]) {
                         encoded->opcode = instr->opcode;
+                        encoded->size = instr->size;
                         encoded->encoder = instr->encoder;
                         instr->encoder(encoded, operands);
                 }
@@ -362,6 +418,11 @@ struct Operand determine_operand(const char *op) {
                         }
                         else {
                                 operand.type = OP_LABEL;
+                                for (int i = 0; i < labels_len; ++i) {
+                                        if (strcmp(op, labels[i].name) == 0) {
+                                                operand.addr = labels[i].address;
+                                        }
+                                }
                         }
                         return operand;
                 default:
@@ -375,8 +436,7 @@ struct Operand determine_operand(const char *op) {
 //--------------------------------
 
 
-int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned int lineno) {
-        static uint32_t address = 0;
+int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned int lineno, int pass) {
         char *comment = strstr(line, "//");
         if (comment) {
                 *comment = 0;
@@ -395,16 +455,16 @@ int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned
         char *op;
 
         // is it a new label?
-        if (ends_with(instr, ":")) {
+        if (pass == 0 && ends_with(instr, ":")) {
                 if (labels_count + 1 > labels_len) {
                         void *new_labels = realloc(labels, sizeof(struct Label) * (labels_len + 5));
                         if (!new_labels) {
                                 return -ENOMEM;
                         }
                         labels = new_labels;
-                        labels_len += 1;
+                        labels_len += 5;
                 }
-                strcpy(labels[labels_count].name, instr);
+                memcpy(labels[labels_count].name, instr, strlen(instr) - 1);
                 labels[labels_count].address = address;
                 labels_count += 1;
 
@@ -418,16 +478,20 @@ int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned
                         return 0;
                 }
         }
+        else if (pass == 1 && ends_with(instr, ":")) {
+                return 0;
+        }
 
         // is it a directive? .section .global, .align, .ascii, .asciz, .byte, .short, .word, .quad, .octa
-        if (strcmp(instr, ".align") == 0) {
+        if (strcmp(instr, ".balign") == 0) {
                 op = strtok(nullptr, " \t");
 
                 char *c = op;
-                while (*c++) {
+                while (*c) {
                         if (!(*c >= '0' && *c <= '9')) {
                                 return -1; // wrong alignment!
                         }
+                        c += 1;
                 }
 
                 uint32_t alignment = strtoul(op, nullptr, 10);
@@ -462,7 +526,10 @@ int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned
         struct Instruction encoded = {};
         strcpy(encoded.mnemonic, instr);
         int rc = encode(&encoded, operands);
-        printf("\x1b[91m[A]: %04x\n\x1b[0m", encoded.encoding);
+        if (pass == 1) {
+                printf("\x1b[91m%x:\t\t%04x\x1b[0m", address, encoded.encoding);
+        }
+        address += encoded.size;
 
         // printf("\t\x1b[91m[A]: Instr: %s\t", instr);
         // if (i) {
@@ -483,7 +550,6 @@ int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned
         //                 default:
         //                         typename = "??";
         //         }
-
         //         printf("%s: %s, ", typename, operands[j].val);
         // }
         // if (i) {
@@ -512,22 +578,32 @@ int main(int argc, char *argv[]) {
         char c[1];
         int i = 0;
         int j = 1;
-        while (read(fd, c, 1) > 0) {
-                if (c[0] == '\n') {
-                        line[i] = 0;
-                        if (strlen(line)) {
-                                printf("%s\n", line);
-                                assemble_line(line, code_buffer, argv[1], j);
-                                printf("\n");
+        for (int k = 0; k < 2; ++k) {
+                while (read(fd, c, 1) > 0) {
+                        if (c[0] == '\n') {
+                                line[i] = 0;
+                                if (strlen(line)) {
+                                        char linecpy[80] = {};
+                                        strcpy(linecpy, line);
+                                        if (k == 0) {
+                                                printf("%s\n", line);
+                                        }
+                                        assemble_line(line, code_buffer, argv[1], j, k);
+                                        if (k == 1) {
+                                                printf("\t%s\n", line);
+                                        }
+                                }
+
+                                i = 0;
+                                j += 1;
+                                continue;
                         }
+                        line[i] = c[0];
 
-                        i = 0;
-                        j += 1;
-                        continue;
+                        i += 1;
                 }
-                line[i] = c[0];
-
-                i += 1;
+                address = 0;
+                lseek(fd, 0, SEEK_SET);
         }
         close(fd);
 
