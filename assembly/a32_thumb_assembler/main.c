@@ -51,6 +51,7 @@ struct Instruction {
         enum SizeQualifier q;
         bool s;
         bool write_back;
+        bool ns;
 
         enum OperandType operand_types[3];
 
@@ -128,6 +129,15 @@ int encode16_branch_imm11(struct Instruction *instr, struct Operand operands[3])
                 int32_t ext = off >> 1;
                 instr->encoding |= (0x7ff & ext);
         }
+
+        return 0;
+}
+
+int encode16_branch_reg(struct Instruction *instr, struct Operand operands[3]) {
+        instr->encoding = instr->opcode;
+
+        instr->encoding |= instr->ns << 2;
+        instr->encoding |= (operands[0].reg & 0xf) << 3;
 
         return 0;
 }
@@ -353,7 +363,7 @@ struct Instruction instr_lookup[] = {
                 .size = 2,
         },
         /* ===========================
-         * B, Bcc, BL
+         * B, Bcc, BL, BX, BLX
          * =========================== */
         {
                 // b<cc> label (pc relative, -256 to 254)
@@ -381,6 +391,20 @@ struct Instruction instr_lookup[] = {
                 .operand_types = {OP_LABEL},
                 .encoder = encode32_branch_imm10_imm11,
                 .size = 4,
+        },
+        {
+                .mnemonic = "blx",
+                .opcode = 0x4780,
+                .operand_types = {OP_REG},
+                .encoder = encode16_branch_reg,
+                .size = 2,
+        },
+                {
+                .mnemonic = "bx",
+                .opcode = 0x4700,
+                .operand_types = {OP_REG},
+                .encoder = encode16_branch_reg,
+                .size = 2,
         },
         /* ===========================
          * MISC
@@ -584,6 +608,7 @@ struct Operand determine_operand(const char *op) {
                                                 operand.addr = labels[i].address;
                                         }
                                 }
+                                // fixme: leave unresolved relocs for linker!
                         }
                         return operand;
                 default:

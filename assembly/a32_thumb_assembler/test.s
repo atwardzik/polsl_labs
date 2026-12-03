@@ -42,6 +42,7 @@ _start:
 foo:
 	cmp	r0, r0
 	bx	lr
+	blx	r1
 
 .balign 4
 my_str: .asciz "Hello World!" // comment
