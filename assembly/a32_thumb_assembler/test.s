@@ -17,7 +17,22 @@ _start:
 	movs	r0, #1		        // stdout
 	svc	#4		        // write
 
+// test various instructions:
         //adds    r2, r3, #52
+	mov	ip, r2
+	mov	r2, ip
+	mov	ip, sp
+	b	.Ldetlen
+	beq	.Ldetlen
+	bge	.Ldetlen
+	blt	.Ldetlen
+	cmp	r0, r1
+	cmp	r0, sp
+	cmp	sp, r0
+	cmp	ip, fp
+	lsls	r1, r2, #31
+	lsrs	r1, r2, #31
+	asrs	r1, r2, #31
 
 .balign 4
 my_str: .asciz "Hello World!" // comment

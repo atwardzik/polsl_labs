@@ -50,6 +50,7 @@ struct Instruction {
         enum ConditionCode cc;
         enum SizeQualifier q;
         bool s;
+        bool write_back;
 
         enum OperandType operand_types[3];
 
@@ -106,10 +107,10 @@ int encode16_branch_cond_imm8(struct Instruction *instr, struct Operand operands
                 instr->encoding |= (0xff & operands[0].num);
         }
         else if (operands[0].type == OP_LABEL) {
-                int32_t pc = ((int32_t) (address + 4)) & ~3u;
-                int32_t off = (int32_t) operands[1].addr - pc;
+                int32_t pc = (int32_t) (address + 4);
+                int32_t off = (int32_t) operands[0].addr - pc;
                 int32_t ext = off >> 1;
-                instr->encoding |= (0xff & ext) | 1;
+                instr->encoding |= (0xff & ext);
         }
 
         return 0;
@@ -122,11 +123,23 @@ int encode16_branch_imm11(struct Instruction *instr, struct Operand operands[3])
                 instr->encoding |= (0x7ff & operands[0].num);
         }
         else if (operands[0].type == OP_LABEL) {
-                int32_t pc = ((int32_t) (address + 4)) & ~3u;
-                int32_t off = (int32_t) operands[1].addr - pc;
+                int32_t pc = (int32_t) (address + 4);
+                int32_t off = (int32_t) operands[0].addr - pc;
                 int32_t ext = off >> 1;
-                instr->encoding |= (0x7ff & ext) | 1;
+                instr->encoding |= (0x7ff & ext);
         }
+
+        return 0;
+}
+
+int encode16_reg_reg(struct Instruction *instr, struct Operand operands[3]) {
+        instr->encoding = instr->opcode;
+
+        bool rd_high = operands[0].reg > 7 ? true : false;
+        instr->encoding |= rd_high << 7;
+
+        instr->encoding |= (0xf & operands[1].reg) << 3;
+        instr->encoding |= (0x7 & operands[0].reg);
 
         return 0;
 }
@@ -139,7 +152,8 @@ int encode16_low_imm8(struct Instruction *instr, struct Operand operands[3]) {
                 instr->encoding |= (0xff & operands[1].num);
         }
         else if (operands[1].type == OP_LABEL) {
-                int32_t pc = ((int32_t) (address + 4)) & ~3u;
+                int32_t pc = ((int32_t) (address + 4)) &
+                             ~3u; // this alignment is for ADR instructions, do other instructions use it?
                 int32_t off = (int32_t) operands[1].addr - pc;
                 int32_t ext = off >> 2;
                 instr->encoding |= (0xff & ext);
@@ -159,9 +173,30 @@ int encode16_low_low_imm3(struct Instruction *instr, struct Operand operands[3])
 
 int encode16_low_low_low(struct Instruction *instr, struct Operand operands[3]) {
         instr->encoding = instr->opcode;
-        instr->encoding |= (operands[2].num & 7) << 6;
+        instr->encoding |= (operands[2].reg & 7) << 6;
         instr->encoding |= (operands[1].reg & 7) << 3;
         instr->encoding |= (operands[0].reg & 7);
+
+        return 0;
+}
+
+int encode16_cmp_reg_reg(struct Instruction *instr, struct Operand operands[3]) {
+        instr->encoding = instr->opcode;
+
+        if (operands[0].reg <= 7 && operands[1].reg <= 7) {
+                instr->encoding |= 0x0280;
+                instr->encoding |= (operands[1].num & 7) << 3;
+                instr->encoding |= (operands[0].reg & 7);
+                return 0;
+        }
+
+        instr->encoding |= 0x0500;
+        if (operands[0].reg >= 7) {
+                instr->encoding |= (1 << 7);
+        }
+        instr->encoding |= (operands[1].reg & 0xf) << 3;
+        instr->encoding |= (operands[0].reg & 7);
+
 
         return 0;
 }
@@ -173,6 +208,14 @@ struct Instruction instr_lookup[] = {
                 .opcode = 0x2000,
                 .operand_types = {OP_REG, OP_IMM},
                 .encoder = encode16_low_imm8,
+                .size = 2,
+        },
+        {
+                // mov Rd, Rm;          D = Destination Register High bit
+                .mnemonic = "mov",
+                .opcode = 0x4600,
+                .operand_types = {OP_REG, OP_REG},
+                .encoder = encode16_reg_reg,
                 .size = 2,
         },
         {
@@ -220,6 +263,14 @@ struct Instruction instr_lookup[] = {
                 .opcode = 0x2800,
                 .operand_types = {OP_REG, OP_IMM},
                 .encoder = encode16_low_imm8,
+                .size = 2,
+        },
+        {
+                // cmp Rn, Rm (both low)
+                .mnemonic = "cmp",
+                .opcode = 0x4000,
+                .operand_types = {OP_REG, OP_REG},
+                .encoder = encode16_cmp_reg_reg,
                 .size = 2,
         },
         {
@@ -554,6 +605,7 @@ int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned
 
         // determine operands
         struct Operand operands[3] = {};
+        bool write_back = false;
         int i = 0;
         while ((op = strtok(nullptr, ",")) != nullptr && i < 3) {
                 op = op + strspn(op, " \t");
@@ -564,6 +616,10 @@ int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned
                 // register indirect,
                 // pre-indexed, pre-indexed with write back
                 // post-indexed
+
+                if (ends_with(op, "!")) {
+                        write_back = true;
+                }
 
                 if (op[0] == '[') {
                         op += 1;
