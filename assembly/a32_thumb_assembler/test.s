@@ -20,4 +20,4 @@ _start:
         //adds    r2, r3, #52
 
 .balign 4
-my_str: .asciz "abc"
+my_str: .asciz "Hello World!" // comment

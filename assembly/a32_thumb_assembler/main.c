@@ -348,7 +348,9 @@ uint32_t str_to_imm(const char *str) {
         if (str[1] == 'x') {
                 return strtoul(str + 2, nullptr, 16);
         }
-        // else if (str[1] == 'b') {}
+        else if (str[1] == 'b') {
+                return strtoul(str + 2, nullptr, 2);
+        }
 
         return strtoul(str, nullptr, 10);
 }
@@ -478,11 +480,19 @@ int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned
                         return 0;
                 }
         }
-        else if (pass == 1 && ends_with(instr, ":")) {
-                return 0;
+        if (pass == 1 && ends_with(instr, ":")) {
+                instr = strtok(nullptr, " \t");
+                if (!instr) {
+                        return 0;
+                }
+
+                instr[strcspn(instr, " \t")] = 0;
+                if (instr[0] == 0 || instr[0] == '\n') {
+                        return 0;
+                }
         }
 
-        // is it a directive? .section .global, .align, .ascii, .asciz, .byte, .short, .word, .quad, .octa
+        // is it a directive? .section .global, .balign, .align, .ascii, .asciz, .byte, .short, .word, .quad, .octa
         if (strcmp(instr, ".balign") == 0) {
                 op = strtok(nullptr, " \t");
 
@@ -498,8 +508,23 @@ int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned
                 address += address % alignment;
                 return 0;
         }
-        // else if (strcmp(instr, ".byte")) {
-        // }
+        else if (strcmp(instr, ".asciz") == 0) {
+                op = strtok(nullptr, "\""); // fixme: will it always work?
+
+                if (!op) {
+                        return -1; // invalid format, no quotation marks found
+                }
+
+                if (pass == 1) {
+                        printf("\x1b[91m%x:\t\t", address);
+                        for (int i = 0; i <= strlen(op); ++i) {
+                                printf("%02x", op[i]);
+                        }
+                        printf("\x1b[0m\n");
+                }
+                address += strlen(op) + 1;
+                return 0;
+        }
         else if (instr[0] == '.') {
                 return 0;
         }
@@ -510,6 +535,12 @@ int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned
         while ((op = strtok(nullptr, ",")) != nullptr && i < 3) {
                 op = op + strspn(op, " \t");
                 op[strcspn(op, " \t")] = 0;
+
+                // todo: determine addressing types:
+                // immediate, register direct, register shifted
+                // register indirect,
+                // pre-indexed, pre-indexed with write back
+                // post-indexed
 
                 if (op[0] == '[') {
                         op += 1;
