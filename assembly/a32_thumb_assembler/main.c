@@ -98,13 +98,35 @@ int encode16_imm8(struct Instruction *instr, struct Operand operands[3]) {
         return 0;
 }
 
-int encode16_cond_imm8(struct Instruction *instr, struct Operand operands[3]) {
-        // todo
+int encode16_branch_cond_imm8(struct Instruction *instr, struct Operand operands[3]) {
+        instr->encoding = instr->opcode;
+        instr->encoding |= instr->cc << 8;
+
+        if (operands[0].type == OP_IMM) {
+                instr->encoding |= (0xff & operands[0].num);
+        }
+        else if (operands[0].type == OP_LABEL) {
+                int32_t pc = ((int32_t) (address + 4)) & ~3u;
+                int32_t off = (int32_t) operands[1].addr - pc;
+                int32_t ext = off >> 1;
+                instr->encoding |= (0xff & ext) | 1;
+        }
+
+        return 0;
 }
 
-int encode16_imm11(struct Instruction *instr, struct Operand operands[3]) {
+int encode16_branch_imm11(struct Instruction *instr, struct Operand operands[3]) {
         instr->encoding = instr->opcode;
-        instr->encoding |= (0x7ff & operands[0].num);
+
+        if (operands[0].type == OP_IMM) {
+                instr->encoding |= (0x7ff & operands[0].num);
+        }
+        else if (operands[0].type == OP_LABEL) {
+                int32_t pc = ((int32_t) (address + 4)) & ~3u;
+                int32_t off = (int32_t) operands[1].addr - pc;
+                int32_t ext = off >> 1;
+                instr->encoding |= (0x7ff & ext) | 1;
+        }
 
         return 0;
 }
@@ -215,7 +237,7 @@ struct Instruction instr_lookup[] = {
                 .opcode = 0xd000,
                 .conditional = true,
                 .operand_types = {OP_LABEL},
-                .encoder = encode16_imm8,
+                .encoder = encode16_branch_cond_imm8,
                 .size = 2,
         },
         {
@@ -224,7 +246,7 @@ struct Instruction instr_lookup[] = {
                 .opcode = 0xe000,
                 .conditional = false,
                 .operand_types = {OP_LABEL},
-                .encoder = encode16_imm8,
+                .encoder = encode16_branch_imm11,
                 .size = 2,
         },
         {
@@ -283,8 +305,9 @@ int encode(struct Instruction *encoded, struct Operand operands[3]) {
 
         for (int i = 0; i < sizeof(instr_lookup) / sizeof(struct Instruction); ++i) {
                 struct Instruction *instr = &instr_lookup[i];
-                if (strcmp(encoded->mnemonic, instr->mnemonic) == 0 && operands[0].type == instr->operand_types[0] &&
-                    operands[1].type == instr->operand_types[1] && operands[2].type == instr->operand_types[2]) {
+                if (strcmp(encoded->mnemonic, instr->mnemonic) == 0 && encoded->conditional == instr->conditional &&
+                    operands[0].type == instr->operand_types[0] && operands[1].type == instr->operand_types[1] &&
+                    operands[2].type == instr->operand_types[2]) {
                         encoded->opcode = instr->opcode;
                         encoded->size = instr->size;
                         encoded->encoder = instr->encoder;
@@ -520,7 +543,7 @@ int assemble_line(char *line, uint16_t *buffer, const char *file, const unsigned
                         for (int i = 0; i <= strlen(op); ++i) {
                                 printf("%02x", op[i]);
                         }
-                        printf("\x1b[0m\n");
+                        printf("\x1b[0m");
                 }
                 address += strlen(op) + 1;
                 return 0;
@@ -621,7 +644,7 @@ int main(int argc, char *argv[]) {
                                         }
                                         assemble_line(line, code_buffer, argv[1], j, k);
                                         if (k == 1) {
-                                                printf("\t%s\n", line);
+                                                printf("\t%s\n", linecpy);
                                         }
                                 }
 
